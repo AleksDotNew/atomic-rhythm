@@ -56,6 +56,11 @@ atomic-rhythm/
 * **SMILES Parser:** Lightweight deterministic parser handling atom symbols (`C`, `N`, `O`, `H`, `P`, `S`, halogens, etc.), ring closures (`1`..`9`), branched bonds (`(...)`), and bond orders (`-`, `=`, `#`, `:`).
 * **Element Database:** Comprehensive lookup table containing atomic number ($Z$), atomic mass ($A$), valence electrons, electronegativity ($\chi$), and ionization energy ($IE_1$) across elements 1 to 118.
 * **Canonical Presets:** Port of all 69 curated molecules (Neurotransmitters: Serotonin, Dopamine; Hormones: Testosterone, Adrenaline; Psychedelics: LSD, Psilocybin; Explosives: TNT, Glycine).
+* **Custom Molecule Input (Dynamic SMILES):**
+  * The GUI provides a text input box allowing the user to paste or type *any* arbitrary SMILES formula (e.g. `CC(=O)OC1=CC=CC=C1C(=O)O` for Aspirin, or user-designed novel compounds).
+  * Evaluates and validates valence, rings, and atoms on-the-fly, generating a new molecular rhythm in real-time.
+  * **State Persistence:** Custom SMILES strings are saved via CLAP State (`clap_plugin_state`), ensuring custom molecules restore seamlessly when reopening Bitwig projects or saving `.bwpreset` files.
+  * **User Library:** A "Save to User Presets" action persists user molecules to `~/.config/atomic-rhythm/user_presets.json`.
 
 ### 3.2 Rhythm IR & Euclidean Engine
 * **Euclidean Bjorklund Generator $E(k, n, r)$:**
@@ -146,6 +151,16 @@ To bridge live generation into permanent arrangement clips:
 2. **Bundled Factory Presets (`presets/bitwig/`):**
    * **`Atomic_The_Grid_Physical.bwpreset`:** A native Poly Grid patch utilizing Comb filters and Sallen-Key zero-delay feedback filters driven by incoming Timbre and Pressure.
    * **`Atomic_Polymer_Resonance.bwpreset`:** A Polymer wavetable synthesizer preset with Timbre mapped to wavetable position and Pressure to drive.
+3. **Packaged Demo Composition Clips (`presets/bitwig/clips/`):**
+   Multi-bar pre-rendered MIDI clips derived from the project's signature master compositions, accessible directly in an "Arrangement Demos" tab in the plugin GUI (with drag-and-drop support) and as standalone clips in the Bitwig Browser:
+   * **`Testosterone_Gojira_Meshuggah_19_16.mid`:** 125 BPM Drop C# 19/16 Meshuggah polymeter riff with herta double-bass and MPE accents.
+   * **`MDMA_Prodigy_BigBeat.mid`:** 136 BPM energetic Prodigy-style big beat groove.
+   * **`TNT_Hardcore_Gabber.mid`:** 175 BPM industrial hardcore gabber assault.
+   * **`Adrenaline_Industrial_Techno.mid`:** 140 BPM Berlin warehouse techno rolling bass.
+   * **`LSD_Psytrance_Ergoline.mid`:** 145 BPM driving psychedelic triplet bassline.
+   * **`Morphine_NIN_Industrial.mid`:** 90 BPM syncopated half-time industrial doom.
+   * **`Serotonin_Clockwork_Trance.mid`:** 138 BPM melodic polyphonic trance arpeggio.
+   * **`Glycine_Bonding.mid`:** Acoustic progressive polyphony.
 
 ---
 
