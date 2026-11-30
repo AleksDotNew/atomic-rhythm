@@ -3,6 +3,7 @@
 //! A real-time molecular polyrhythmic MIDI generator and per-note MPE
 //! expression engine designed for Bitwig Studio 5.3+ and The Grid.
 
+pub mod editor;
 pub mod params;
 pub mod process;
 
@@ -56,6 +57,10 @@ impl Plugin for AtomicRhythmPlugin {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
+        editor::create_editor(self.params.clone())
     }
 
     fn reset(&mut self) {

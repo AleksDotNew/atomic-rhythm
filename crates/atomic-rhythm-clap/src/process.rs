@@ -1,8 +1,10 @@
 //! Sample-accurate note scheduler synchronized to DAW host transport.
 
+use std::sync::Arc;
+
 use atomic_rhythm_core::chem::{parse_smiles, Molecule, PRESETS};
 use atomic_rhythm_core::mpe::compute_mpe;
-use atomic_rhythm_core::rhythm::{generate_molecular_rhythm, RhythmHit, RhythmSequence};
+use atomic_rhythm_core::rhythm::{generate_molecular_rhythm, RhythmSequence};
 use nih_plug::prelude::*;
 
 use crate::params::{AtomicRhythmParams, PlaybackMode, ScaleOption};
@@ -43,6 +45,13 @@ pub struct ActiveNote {
     pub off_beat: f64,
 }
 
+/// Key identifying chemical molecule identity for parsed SMILES caching.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedMoleculeKey {
+    pub preset: i32,
+    pub custom_smiles: Option<String>,
+}
+
 /// Cached parameter snapshot for invalidation of `RhythmSequence`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CachedParams {
@@ -57,7 +66,6 @@ pub struct CachedParams {
 }
 
 /// Sample-accurate real-time note scheduler for `AtomicRhythmPlugin`.
-#[derive(Default)]
 pub struct NoteScheduler {
     /// List of actively sounding notes awaiting NoteOff.
     pub active_notes: Vec<ActiveNote>,
@@ -65,16 +73,34 @@ pub struct NoteScheduler {
     pub last_tick_index: Option<i64>,
     /// Last observed beat position for transport seek/loop detection.
     pub last_beat: Option<f64>,
+    /// Cached molecule identity key.
+    pub cached_molecule_key: Option<CachedMoleculeKey>,
+    /// Cached parsed molecule graph.
+    pub cached_molecule: Option<Molecule>,
     /// Cached rhythm sequence.
-    pub cached_sequence: Option<RhythmSequence>,
+    pub cached_sequence: Option<Arc<RhythmSequence>>,
     /// Snapshot of parameters matching `cached_sequence`.
     pub cached_params: Option<CachedParams>,
 }
 
+impl Default for NoteScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl NoteScheduler {
-    /// Create a new note scheduler with clean state.
+    /// Create a new note scheduler with clean state and preallocated note buffers.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            active_notes: Vec::with_capacity(32),
+            last_tick_index: None,
+            last_beat: None,
+            cached_molecule_key: None,
+            cached_molecule: None,
+            cached_sequence: None,
+            cached_params: None,
+        }
     }
 
     /// Reset internal playback state and clear active notes.
@@ -84,12 +110,12 @@ impl NoteScheduler {
         self.last_beat = None;
     }
 
-    /// Retrieve or regenerate the `RhythmSequence` based on current parameter values.
-    pub fn get_or_update_sequence(&mut self, params: &AtomicRhythmParams) -> &RhythmSequence {
+    /// Ensure internal `cached_sequence` is up-to-date with current plugin parameters.
+    pub fn update_sequence(&mut self, params: &AtomicRhythmParams) {
         let custom_smiles = params.custom_smiles.read().clone();
         let current_params = CachedParams {
             preset: params.preset.value(),
-            custom_smiles,
+            custom_smiles: custom_smiles.clone(),
             temperature: params.temperature.value(),
             excitation: params.excitation.value(),
             atoms_per_bar: params.atoms_per_bar.value() as usize,
@@ -98,23 +124,40 @@ impl NoteScheduler {
             mode: params.mode.value(),
         };
 
-        let needs_update = match (&self.cached_params, &self.cached_sequence) {
-            (Some(cached_p), Some(_)) => *cached_p != current_params,
-            _ => true,
+        let params_changed = match &self.cached_params {
+            Some(cached_p) => *cached_p != current_params,
+            None => true,
         };
 
-        if needs_update {
-            let mol = if let Some(ref smiles) = current_params.custom_smiles {
-                let trimmed = smiles.trim();
-                if trimmed.is_empty() {
-                    Self::molecule_from_preset(current_params.preset)
-                } else {
-                    parse_smiles("Custom", trimmed)
-                        .unwrap_or_else(|_| Self::molecule_from_preset(current_params.preset))
-                }
-            } else {
-                Self::molecule_from_preset(current_params.preset)
+        if params_changed || self.cached_sequence.is_none() {
+            // Check if molecule identity changed (re-parse SMILES only when preset or custom_smiles changes)
+            let mol_key = CachedMoleculeKey {
+                preset: current_params.preset,
+                custom_smiles: current_params.custom_smiles.clone(),
             };
+
+            let mol_changed = match &self.cached_molecule_key {
+                Some(cached_key) => *cached_key != mol_key,
+                None => true,
+            };
+
+            if mol_changed || self.cached_molecule.is_none() {
+                let mol = if let Some(ref smiles) = current_params.custom_smiles {
+                    let trimmed = smiles.trim();
+                    if trimmed.is_empty() {
+                        Self::molecule_from_preset(current_params.preset)
+                    } else {
+                        parse_smiles("Custom", trimmed)
+                            .unwrap_or_else(|_| Self::molecule_from_preset(current_params.preset))
+                    }
+                } else {
+                    Self::molecule_from_preset(current_params.preset)
+                };
+                self.cached_molecule = Some(mol);
+                self.cached_molecule_key = Some(mol_key);
+            }
+
+            let mol = self.cached_molecule.as_ref().unwrap();
 
             let apb = match current_params.mode {
                 PlaybackMode::Sequential => current_params.atoms_per_bar,
@@ -122,7 +165,7 @@ impl NoteScheduler {
             };
 
             let sequence = generate_molecular_rhythm(
-                &mol,
+                mol,
                 apb,
                 current_params.temperature,
                 current_params.excitation,
@@ -131,13 +174,22 @@ impl NoteScheduler {
             );
 
             self.cached_params = Some(current_params);
-            self.cached_sequence = Some(sequence);
+            self.cached_sequence = Some(Arc::new(sequence));
         }
-
-        self.cached_sequence.as_ref().unwrap()
     }
 
-    fn molecule_from_preset(preset: i32) -> Molecule {
+    /// Retrieve or regenerate the `RhythmSequence` based on current parameter values.
+    ///
+    /// Performance optimized:
+    /// - Caches the parsed `Molecule`. Only re-parses SMILES when `preset` or `custom_smiles` changes.
+    /// - When only synthesis/rhythm parameters change, regenerates `RhythmSequence` using the cached `Molecule`.
+    pub fn get_or_update_sequence(&mut self, params: &AtomicRhythmParams) -> Arc<RhythmSequence> {
+        self.update_sequence(params);
+        self.cached_sequence.as_ref().unwrap().clone()
+    }
+
+    /// Construct a `Molecule` from a canonical preset index.
+    pub fn molecule_from_preset(preset: i32) -> Molecule {
         let index = preset.clamp(0, (PRESETS.len() - 1) as i32) as usize;
         let entry = &PRESETS[index];
         parse_smiles(entry.name, entry.smiles).unwrap_or_else(|_| Molecule {
@@ -262,9 +314,12 @@ impl NoteScheduler {
                 PlaybackMode::Overlay => (0, (k % 16) as usize),
             };
 
-            // Collect hits matching this step
-            let mut hits_to_emit: Vec<RhythmHit> = Vec::new();
-            for hit in &sequence.hits {
+            // Collect hit indices matching this step into a stack-allocated buffer (zero heap allocations)
+            let mut hit_indices = [0usize; 128];
+            let mut hit_count = 0;
+            let mut pitch_to_best = [usize::MAX; 128];
+
+            for (idx, hit) in sequence.hits.iter().enumerate() {
                 let matches = match mode {
                     PlaybackMode::Sequential => {
                         hit.bar_index == bar_in_seq && hit.step_in_bar == step_in_bar
@@ -273,22 +328,31 @@ impl NoteScheduler {
                 };
                 if matches {
                     if mode == PlaybackMode::Overlay {
-                        if let Some(existing) =
-                            hits_to_emit.iter_mut().find(|h| h.pitch == hit.pitch)
-                        {
-                            if hit.velocity > existing.velocity {
-                                *existing = hit.clone();
+                        let p = (hit.pitch as usize).min(127);
+                        let prev = pitch_to_best[p];
+                        if prev == usize::MAX {
+                            if hit_count < hit_indices.len() {
+                                hit_indices[hit_count] = idx;
+                                pitch_to_best[p] = idx;
+                                hit_count += 1;
                             }
-                        } else {
-                            hits_to_emit.push(hit.clone());
+                        } else if hit.velocity > sequence.hits[prev].velocity {
+                            if let Some(pos) =
+                                hit_indices[..hit_count].iter().position(|&i| i == prev)
+                            {
+                                hit_indices[pos] = idx;
+                            }
+                            pitch_to_best[p] = idx;
                         }
-                    } else {
-                        hits_to_emit.push(hit.clone());
+                    } else if hit_count < hit_indices.len() {
+                        hit_indices[hit_count] = idx;
+                        hit_count += 1;
                     }
                 }
             }
 
-            for hit in hits_to_emit {
+            for &hit_idx in &hit_indices[..hit_count] {
+                let hit = &sequence.hits[hit_idx];
                 // If note is already active, turn it off before re-triggering
                 if let Some(pos) = self
                     .active_notes
@@ -309,7 +373,7 @@ impl NoteScheduler {
                 let vel = ((hit.velocity - 0.75) * dynamic_range + 0.75).clamp(0.05, 1.0);
 
                 // Compute per-note MPE expressions
-                let mpe = compute_mpe(&hit, excitation);
+                let mpe = compute_mpe(hit, excitation);
 
                 // Note On
                 send_event(NoteEvent::NoteOn {
@@ -352,4 +416,18 @@ impl NoteScheduler {
             self.last_tick_index = Some(k);
         }
     }
+}
+
+/// Parse and return the currently active molecule graph according to plugin parameter state.
+pub fn parse_active_molecule(params: &AtomicRhythmParams) -> Molecule {
+    let custom = params.custom_smiles.read().clone();
+    if let Some(ref smiles) = custom {
+        let trimmed = smiles.trim();
+        if !trimmed.is_empty() {
+            if let Ok(mol) = parse_smiles("Custom", trimmed) {
+                return mol;
+            }
+        }
+    }
+    NoteScheduler::molecule_from_preset(params.preset.value())
 }

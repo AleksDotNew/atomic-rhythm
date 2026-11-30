@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use atomic_rhythm_core::chem::{find_preset_by_id, find_preset_by_name, PRESETS};
 use nih_plug::prelude::*;
+use nih_plug_egui::EguiState;
 use parking_lot::RwLock;
 
 /// Scale quantization options for mapping molecular intervals to musical harmony.
@@ -73,6 +74,10 @@ pub fn midi_note_to_name(note: u8) -> String {
 /// Automatable plugin parameters exposed to Bitwig Studio.
 #[derive(Params)]
 pub struct AtomicRhythmParams {
+    /// Editor state for window sizing and persistence.
+    #[persist = "editor-state"]
+    pub editor_state: Arc<EguiState>,
+
     /// Active canonical chemical preset index (0..=70).
     #[id = "preset"]
     pub preset: IntParam,
@@ -139,6 +144,8 @@ impl AtomicRhythmParams {
         mode: PlaybackMode,
     ) -> Self {
         Self {
+            editor_state: EguiState::from_size(680, 520),
+
             preset: IntParam::new("Preset", preset, IntRange::Linear { min: 0, max: 70 })
                 .with_value_to_string(Arc::new(move |val: i32| {
                     let idx = val as usize;
