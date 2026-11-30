@@ -1,0 +1,6 @@
+[workspace]
+members = [
+    "crates/atomic-rhythm-core",
+    # "crates/atomic-rhythm-clap", # enabled in Task 5
+]
+resolver = "2"
